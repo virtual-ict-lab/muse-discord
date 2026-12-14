@@ -1,7 +1,5 @@
 // Tool definitions shared by the MCP server and the one-shot CLI.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { z } from "zod";
 import { StateDB } from "./db.ts";
 import {
@@ -33,6 +31,7 @@ import {
   type Downloaded,
 } from "./media.ts";
 import { resolveInsideCwd, resolveUploadPath } from "./paths.ts";
+import { createSpoolReader } from "./spool.ts";
 import type { UploadFile } from "./discord.ts";
 
 const MAX_UNREAD_PAGES = 10; // count at most 1000 unread messages per channel
@@ -152,7 +151,7 @@ export function readableContent(content: string, names: Names): string {
     .replace(/<t:(-?\d+)(?::[tTdDfFR])?>/g, (_, sec) => new Date(Number(sec) * 1000).toISOString());
 }
 
-function truncate(s: string, n: number): string {
+export function truncate(s: string, n: number): string {
   const chars = Array.from(s);
   return chars.length > n ? chars.slice(0, n).join("") + "…" : s;
 }
@@ -205,7 +204,7 @@ function allowedMentions(userIds?: string[]) {
   return userIds ? { parse: [] as string[], users: userIds } : { parse: ["users"] };
 }
 
-function inlineImages(files: (Downloaded & { content_type: string })[]) {
+export function inlineImages(files: (Downloaded & { content_type: string })[]) {
   return files
     .filter((f) => INLINE_IMAGE_TYPES.has(f.content_type) && f.bytes <= MAX_INLINE_IMAGE_BYTES)
     .map((f) => ({ path: f.path, mimeType: f.content_type }));
@@ -407,42 +406,7 @@ export function createRuntime({ db, discord, defaultGuildId }: Context) {
     resolveInsideCwd(process.env.WAKE_SPOOL_PATH?.trim() || "./data/wake-events.jsonl", "WAKE_SPOOL_PATH");
   const cursorPath = () =>
     resolveInsideCwd(process.env.WAKE_CURSOR_PATH?.trim() || "./data/wake-cursor.json", "WAKE_CURSOR_PATH");
-  const readCursor = (): number => {
-    const p = cursorPath();
-    if (!existsSync(p)) return 0;
-    try {
-      return Number(JSON.parse(readFileSync(p, "utf8")).offset) || 0;
-    } catch {
-      return 0;
-    }
-  };
-  const writeCursor = (offset: number) => {
-    const p = cursorPath();
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(`${p}.tmp`, JSON.stringify({ offset, updated_at: new Date().toISOString() }));
-    renameSync(`${p}.tmp`, p);
-  };
-  /** Complete spool lines after the cursor, with each line's end byte offset. */
-  const pendingLines = () => {
-    const p = spoolPath();
-    if (!existsSync(p)) return [];
-    const buf = readFileSync(p);
-    let pos = Math.min(readCursor(), buf.length);
-    const out: { event: any; end: number }[] = [];
-    while (pos < buf.length) {
-      const nl = buf.indexOf(0x0a, pos);
-      if (nl < 0) break; // partial line still being written
-      const line = buf.subarray(pos, nl).toString("utf8").trim();
-      pos = nl + 1;
-      if (!line) continue;
-      try {
-        out.push({ event: JSON.parse(line), end: pos });
-      } catch {
-        out.push({ event: { malformed: line }, end: pos });
-      }
-    }
-    return out;
-  };
+  const { pendingLines, writeCursor } = createSpoolReader(spoolPath, cursorPath);
 
   const tools: Record<string, ToolDef> = {
     whoami: {

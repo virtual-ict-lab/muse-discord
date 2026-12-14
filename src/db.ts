@@ -12,7 +12,7 @@ export interface ReadState {
 }
 
 export class StateDB {
-  private db: Database;
+  protected db: Database;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });

@@ -39,6 +39,7 @@ export type ErrorCode =
   | "RATE_LIMITED"
   | "INVALID_ARGUMENT"
   | "DISCORD_API_ERROR"
+  | "SLACK_API_ERROR"
   | "NETWORK_ERROR"
   | "INTERNAL_ERROR";
 

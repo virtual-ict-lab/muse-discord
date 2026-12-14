@@ -1,6 +1,6 @@
 # muse-discord
 
-> One-shot Discord bot CLI for AI agents and cron jobs, with an optional MCP stdio mode. Each run prints one JSON document to stdout and exits. Per-channel read watermarks live in SQLite. `check` lists new messages, `ack` confirms them, and `send` posts a message.
+> One-shot Discord and Slack bot CLI for AI agents and cron jobs, with an optional MCP stdio mode. Each run prints one JSON document to stdout and exits. Per-channel read watermarks live in SQLite. `check` lists new messages, `ack` confirms them, and `send` posts a message.
 
 Runtime: Bun. Token: `DISCORD_BOT_TOKEN`. State: `--db <path>` or `MUSE_DISCORD_DB_PATH` (any path), else `./data/state.sqlite`.
 
@@ -13,10 +13,13 @@ Key contracts:
 - Uploads are limited to the working dir and `MUSE_DISCORD_UPLOAD_DIRS`. Presence/status is not supported, because it needs a Gateway connection.
 - On the first check of a channel, only its latest message is recorded and no backlog is returned.
 
+Slack: `muse-discord slack <command>` has the same contracts. Setup is `slack manifest` or `slack create_app`, then a browser install, then `slack auth` (tokens on stdin, saved to `~/.muse/slack.json`). Message ids are timestamps, thread entries carry `thread_ts`, and reactions take emoji names.
+
 ## Docs
 
 - [README](README.md): setup, environment variables, all commands and tools, exit codes, cron usage, plugin install
 - [Skill](skills/muse-discord/SKILL.md): agent-facing instructions for check / ack / send
+- [Slack skill](skills/muse-slack/SKILL.md): agent-facing instructions for Slack setup and use
 - [check.sh](skills/muse-discord/scripts/check.sh): cron script that runs peek, then a handler, then ack
 
 ## Source
@@ -27,6 +30,9 @@ Key contracts:
 - [src/discord.ts](src/discord.ts): Discord REST v10 client with rate-limit handling and permission calculation
 - [src/db.ts](src/db.ts): SQLite watermark store
 - [src/listen.ts](src/listen.ts): long-running Gateway listener that appends wake events to a JSONL spool
+
+- [src/cli.ts](src/cli.ts): CLI and MCP plumbing shared by Discord and Slack
+- [src/slack/](src/slack/main.ts): Slack setup, Web API client, tools, commands, Socket Mode listener and watermarks
 
 ## Optional
 

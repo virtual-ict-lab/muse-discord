@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Poll Discord once: peek new messages, hand them to HANDLER, ack only if HANDLER succeeds.
+# Poll Discord (or Slack, with MUSE="muse-discord slack" and MUSE_SLACK_CHANNEL_IDS) once: peek new messages, hand them to HANDLER, ack only if HANDLER succeeds.
 # Cron example: */5 * * * * DISCORD_BOT_TOKEN=... /path/to/check.sh >> ~/.muse/check.log 2>&1
 set -euo pipefail
 
 MUSE="${MUSE:-muse-discord}"                 # or: "bun /path/to/dist/muse-discord.js"
 DB="${MUSE_DISCORD_DB_PATH:-$HOME/.muse/state.sqlite}"
-CHANNELS="${MUSE_DISCORD_CHANNEL_IDS:?set MUSE_DISCORD_CHANNEL_IDS (comma-separated)}"
+case "$MUSE" in
+  *" slack") CHANNELS="${MUSE_SLACK_CHANNEL_IDS:?set MUSE_SLACK_CHANNEL_IDS (comma-separated)}" ;;
+  *) CHANNELS="${MUSE_DISCORD_CHANNEL_IDS:?set MUSE_DISCORD_CHANNEL_IDS (comma-separated)}" ;;
+esac
 HANDLER="${HANDLER:?set HANDLER (receives the check JSON on stdin)}"
 
 out="$(mktemp)"

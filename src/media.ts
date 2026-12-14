@@ -47,8 +47,29 @@ export function safeName(s: string): string {
   return cleaned || "file";
 }
 
+/** Credentials for a download. The header is sent only to `origin`, never to another host a redirect leads to. */
+export interface DownloadAuth {
+  origin: string;
+  authorization: string;
+}
+
+async function fetchMedia(url: string, auth?: DownloadAuth): Promise<Response> {
+  const headers: Record<string, string> = { "User-Agent": "muse-discord (media)" };
+  if (!auth) return fetch(url, { headers });
+  let current = url;
+  for (let hop = 0; hop < 5; hop++) {
+    const trusted = new URL(current).origin === auth.origin;
+    const res = await fetch(current, { redirect: "manual", headers: trusted ? { ...headers, Authorization: auth.authorization } : headers });
+    const location = res.headers.get("location");
+    if (res.status < 300 || res.status >= 400 || !location) return res;
+    current = new URL(location, current).toString();
+    if (!/^https?:\/\//.test(current)) throw new Error("unsupported redirect");
+  }
+  throw new Error("too many redirects");
+}
+
 /** Download `url` to `<mediaDir>/<rel>` (immutable content: reuse if it already exists). */
-export async function download(url: string, rel: string, contentTypeHint?: string | null): Promise<Downloaded> {
+export async function download(url: string, rel: string, contentTypeHint?: string | null, auth?: DownloadAuth): Promise<Downloaded> {
   const base = mediaDir();
   const dest = join(base, rel);
   if (relative(base, dest).startsWith("..")) throw new ToolError("INVALID_ARGUMENT", "invalid media path");
@@ -59,12 +80,16 @@ export async function download(url: string, rel: string, contentTypeHint?: strin
 
   let res: Response;
   try {
-    res = await fetch(url, { headers: { "User-Agent": "muse-discord (media)" } });
+    res = await fetchMedia(url, auth);
   } catch (e) {
     throw new ToolError("NETWORK_ERROR", `download failed: ${(e as Error).message}`);
   }
   if (res.status === 404) throw new ToolError("NOT_FOUND", "media not found", 404);
   if (!res.ok) throw new ToolError("DISCORD_API_ERROR", `download failed: HTTP ${res.status}`, res.status);
+  // Slack answers a file request it won't authorize with a 200 sign-in page
+  if (auth && res.headers.get("content-type")?.startsWith("text/html") && !contentTypeHint?.startsWith("text/html")) {
+    throw new ToolError("FORBIDDEN", "got a sign-in page instead of the file (is the files:read scope granted?)", 403);
+  }
   const len = Number(res.headers.get("content-length") ?? "0");
   if (len > MAX_DOWNLOAD_BYTES) throw new ToolError("INVALID_ARGUMENT", `file too large (${len} bytes)`);
   const buf = new Uint8Array(await res.arrayBuffer());

@@ -1,0 +1,208 @@
+// CLI / MCP plumbing shared by the Discord and Slack sides.
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { readFileSync } from "node:fs";
+import { z } from "zod";
+import type { CommandDef } from "./commands.ts";
+import { ToolError } from "./discord.ts";
+import { resolveAnyPath, resolveInsideCwd } from "./paths.ts";
+import { WithImages, type ToolDef } from "./tools.ts";
+
+/**
+ * State DB path. An explicit --db / MUSE_DISCORD_DB_PATH may point anywhere (for scripts run from other directories);
+ * otherwise side effects stay confined to the working directory (DISCORD_MCP_DB, default ./data/state.sqlite).
+ */
+export function resolveDbPath(flag: string | undefined): string {
+  const explicit = flag ?? (process.env.MUSE_DISCORD_DB_PATH?.trim() || undefined);
+  if (explicit) return resolveAnyPath(explicit);
+  return resolveInsideCwd(process.env.DISCORD_MCP_DB?.trim() || "./data/state.sqlite", "DISCORD_MCP_DB");
+}
+
+/** Remove `--db <path>` / `--db=<path>` from argv (it is global, valid before or after the command). */
+export function takeDbFlag(argv: string[]): { argv: string[]; db?: string } {
+  const rest: string[] = [];
+  let db: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--db") {
+      db = argv[++i];
+      if (!db) fail(new ToolError("INVALID_ARGUMENT", "missing value for --db"));
+    } else if (a.startsWith("--db=")) db = a.slice(5);
+    else rest.push(a);
+  }
+  return { argv: rest, db };
+}
+
+export function fail(err: ToolError): never {
+  process.stdout.write(JSON.stringify(err.toJSON()) + "\n");
+  process.exit(1);
+}
+
+export function toError(e: unknown): ToolError {
+  if (e instanceof ToolError) return e;
+  if (e instanceof z.ZodError) return new ToolError("INVALID_ARGUMENT", z.prettifyError(e));
+  return new ToolError("INTERNAL_ERROR", (e as Error)?.message ?? String(e));
+}
+
+export interface RunResult {
+  ok: boolean;
+  text: string;
+  images?: { path: string; mimeType: string }[];
+}
+
+export async function runTool(tool: ToolDef, args: unknown): Promise<RunResult> {
+  try {
+    const parsed = z.object(tool.inputSchema).strict().parse(args ?? {});
+    const out = await tool.handler(parsed);
+    if (out instanceof WithImages) return { ok: true, text: JSON.stringify(out.data), images: out.images };
+    return { ok: true, text: JSON.stringify(out) };
+  } catch (e) {
+    const err = toError(e);
+    console.error(`[tool] ${err.code}: ${err.message}`);
+    return { ok: false, text: JSON.stringify(err.toJSON()) };
+  }
+}
+
+// ---- CLI ----
+
+export function unwrap(s: z.ZodType): z.ZodType {
+  return s instanceof z.ZodOptional ? unwrap(s.unwrap() as z.ZodType) : s;
+}
+
+export function jsonFlag(key: string, value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch (e) {
+    throw new ToolError("INVALID_ARGUMENT", `--${key.replaceAll("_", "-")}: invalid JSON (${(e as Error).message})`);
+  }
+}
+
+/** Parse `--key value` flags (or a single JSON object) using the tool's schema for types. */
+export function parseCliArgs(tool: { inputSchema: z.ZodRawShape }, argv: string[]): Record<string, unknown> {
+  if (argv.length === 1 && argv[0]!.trim().startsWith("{")) return JSON.parse(argv[0]!);
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i]!;
+    if (!flag.startsWith("--")) throw new ToolError("INVALID_ARGUMENT", `unexpected argument: ${flag}`);
+    let key = flag.slice(2);
+    let value: string | undefined;
+    const eq = key.indexOf("=");
+    if (eq >= 0) [key, value] = [key.slice(0, eq), key.slice(eq + 1)];
+    key = key.replaceAll("-", "_");
+    const schema = tool.inputSchema[key];
+    if (!schema) throw new ToolError("INVALID_ARGUMENT", `unknown option: --${key}`);
+    const base = unwrap(schema as z.ZodType);
+    if (base instanceof z.ZodBoolean) {
+      if (value === undefined && (argv[i + 1] === "true" || argv[i + 1] === "false")) value = argv[++i];
+      out[key] = value === undefined ? true : value === "true";
+      continue;
+    }
+    if (value === undefined) {
+      value = argv[++i];
+      if (value === undefined) throw new ToolError("INVALID_ARGUMENT", `missing value for --${key}`);
+    }
+    if (base instanceof z.ZodNumber) out[key] = Number(value);
+    else if (base instanceof z.ZodArray) {
+      // Arrays of objects (e.g. embeds) take JSON (an object or an array); others are comma-separated
+      const items = unwrap(base.element as z.ZodType) instanceof z.ZodObject ? [jsonFlag(key, value)].flat() : value.split(",").filter(Boolean);
+      out[key] = [...((out[key] as unknown[]) ?? []), ...items];
+    } else if (base instanceof z.ZodObject) out[key] = jsonFlag(key, value);
+    else out[key] = value;
+  }
+  return out;
+}
+
+export function usage(header: string[], tools: Record<string, ToolDef>, commands: Record<string, CommandDef>): string {
+  const lines = [...header];
+  const list = (title: string, defs: Record<string, { description: string; inputSchema: z.ZodRawShape }>) => {
+    lines.push("", title);
+    for (const [name, t] of Object.entries(defs)) {
+      const opts = Object.entries(t.inputSchema).map(([k, s]) => {
+        const flag = `--${k.replaceAll("_", "-")}`;
+        return (s as z.ZodType).isOptional() ? `[${flag}]` : flag;
+      });
+      lines.push(`  ${name} ${opts.join(" ")}`.trimEnd(), `      ${t.description}`);
+    }
+  };
+  list("Commands (CLI only):", Object.fromEntries(Object.entries(commands).filter(([n]) => n !== "poll")));
+  list("Tools (CLI and MCP):", tools);
+  return lines.join("\n");
+}
+
+/** Run one command or tool from argv, print JSON and exit. */
+export async function runCli(o: {
+  argv: string[];
+  header: string[];
+  tools: Record<string, ToolDef>;
+  commands: Record<string, CommandDef>;
+  close: () => void;
+}): Promise<never> {
+  const { tools, commands, close } = o;
+  const [name, ...rest] = o.argv;
+  if (name === "help" || name === "--help" || name === "-h") {
+    process.stdout.write(usage(o.header, tools, commands) + "\n");
+    process.exit(0);
+  }
+  const command = commands[name!];
+  if (command) {
+    let text: string;
+    let code: number;
+    try {
+      const parsed = z.object(command.inputSchema).strict().parse(parseCliArgs(command, rest));
+      const r = await command.run(parsed);
+      [text, code] = [JSON.stringify(r.data), r.exitCode];
+    } catch (e) {
+      const err = toError(e);
+      console.error(`[${name}] ${err.code}: ${err.message}`);
+      [text, code] = [JSON.stringify(err.toJSON()), 1];
+    }
+    close();
+    process.stdout.write(text + "\n");
+    process.exit(code);
+  }
+  const tool = tools[name!];
+  let result: RunResult;
+  if (!tool) {
+    result = { ok: false, text: JSON.stringify(new ToolError("INVALID_ARGUMENT", `unknown tool: ${name} (try: help)`).toJSON()) };
+  } else {
+    try {
+      result = await runTool(tool, parseCliArgs(tool, rest));
+    } catch (e) {
+      result = { ok: false, text: JSON.stringify(toError(e).toJSON()) };
+    }
+  }
+  close();
+  process.stdout.write(result.text + "\n");
+  process.exit(result.ok ? 0 : 1);
+}
+
+/** Serve the tools over MCP stdio until stdin closes or a signal arrives. */
+export async function serveMcp(o: { name: string; version: string; tools: Record<string, ToolDef>; close: () => void; banner: string }): Promise<void> {
+  const server = new McpServer({ name: o.name, version: o.version });
+  for (const [name, tool] of Object.entries(o.tools)) {
+    server.registerTool(name, { description: tool.description, inputSchema: tool.inputSchema }, async (args: unknown) => {
+      const r = await runTool(tool, args);
+      const images = (r.images ?? []).map((img) => ({
+        type: "image" as const,
+        data: readFileSync(img.path).toString("base64"),
+        mimeType: img.mimeType,
+      }));
+      return { ...(r.ok ? {} : { isError: true }), content: [{ type: "text" as const, text: r.text }, ...images] };
+    });
+  }
+
+  await server.connect(new StdioServerTransport());
+  console.error(o.banner);
+
+  const shutdown = () => {
+    try {
+      o.close();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.stdin.on("end", shutdown);
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
