@@ -177,6 +177,9 @@ export class FakeSlack {
     if ((a.channel || a.channel_id) && !ch) return { error: "channel_not_found" };
     const needsMember = /^(conversations\.(history|replies)|chat\.postMessage|files\.completeUploadExternal)$/.test(method);
     if (needsMember && !ch!.is_member) return { error: "not_in_channel" };
+    if ((method === "conversations.history" || method === "conversations.replies") && a.oldest !== undefined && !(Number(a.oldest) > 0)) {
+      return { error: "invalid_ts_oldest" };
+    }
 
     switch (method) {
       case "auth.test":

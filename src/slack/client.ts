@@ -1,6 +1,7 @@
 // Slack Web API client. Logs go to stderr only.
 
 import { ToolError, type ErrorCode, type UploadFile } from "../discord.ts";
+import { tsValue } from "./text.ts";
 
 // SLACK_API_BASE is for tests (points at a fake server)
 const API_BASE = process.env.SLACK_API_BASE?.trim() || "https://slack.com/api";
@@ -207,13 +208,18 @@ export class SlackClient {
   async history(channel: string, q: { limit?: number; oldest?: string; latest?: string; inclusive?: boolean } = {}) {
     return (await this.call<{ messages: SMessage[] }>("conversations.history", { channel, ...q })).messages;
   }
+  /** Slack rejects an `oldest` of 0 (invalid_ts_oldest), so a zero watermark means "no lower bound". */
+  private withOldest(args: Record<string, unknown>, oldest: string | undefined) {
+    return oldest && tsValue(oldest) > 0n ? { ...args, oldest } : args;
+  }
   /** Every message after `oldest` (unordered). Slack pages from the newest, so a partial result would hide the oldest ones. */
   historyAfter(channel: string, oldest: string, maxPages = 10) {
-    return this.pages<SMessage>("conversations.history", "messages", { channel, oldest }, maxPages);
+    return this.pages<SMessage>("conversations.history", "messages", this.withOldest({ channel }, oldest), maxPages);
   }
   /** Thread messages, oldest first. Slack always includes the parent. */
   replies(channel: string, ts: string, q: { oldest?: string; latest?: string } = {}, maxPages = 10) {
-    return this.pages<SMessage>("conversations.replies", "messages", { channel, ts, ...q }, maxPages);
+    const { oldest, ...rest } = q;
+    return this.pages<SMessage>("conversations.replies", "messages", this.withOldest({ channel, ts, ...rest }, oldest), maxPages);
   }
   /** One message: a parent/plain message, or a reply when its thread is given. */
   async message(channel: string, ts: string, threadTs?: string): Promise<SMessage> {

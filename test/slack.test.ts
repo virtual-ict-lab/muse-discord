@@ -1,4 +1,5 @@
 // E2E for `muse-discord slack …` against a fake Slack.
+import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readableText, reactionName, safeBlocks, safeChunks, safeText, tsAfter, tsToIso } from "../src/slack/text.ts";
@@ -249,6 +250,21 @@ describe("check / ack", () => {
     fake.post("D0ALICE", ALICE, "hello bot");
     const dm = await cli(["check"]);
     expect(dm.json.channels).toMatchObject([{ channel_id: "D0ALICE", channel_type: "im", channel_name: "Alice" }]);
+  });
+
+  test("an empty channel (Slackbot DM) does not break later checks, even with a stored 0.000000 watermark", async () => {
+    fake.addChannel({ id: "D0EMPTY", is_im: true, user: "U0BOB2" });
+    const first = await cli(["check"]);
+    expect(first.json.initialized_channels).toContain("D0EMPTY");
+    expect((await cli(["check"])).code).toBe(0);
+    // State written by older versions
+    const db = new Database(`${ROOT}${dir}/state.sqlite`);
+    db.query("UPDATE slack_read_state SET last_read_ts = '0.000000' WHERE channel_id = 'D0EMPTY'").run();
+    db.close();
+    fake.post("D0EMPTY", "U0BOB2", "hello bot");
+    const after = await cli(["check"]);
+    expect(after.json.channels).toMatchObject([{ channel_id: "D0EMPTY", channel_type: "im", new_count: 1 }]);
+    expect(contents(after)).toEqual(["hello bot"]);
   });
 
   test("ack rejects output from another workspace and bad arguments", async () => {

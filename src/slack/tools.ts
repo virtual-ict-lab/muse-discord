@@ -220,7 +220,8 @@ export function createSlackRuntime({ db, slack, identity }: { db: SlackState; sl
           if (baseline !== null && c.created && tsAfter(`${c.created}.999999`, baseline)) {
             watermark = db.advanceTs(team, c.id, `${c.created - 1}.000000`);
           } else {
-            const latest = (await slack.history(c.id, { limit: 1 }))[0]?.ts ?? "0.000000";
+            // An empty channel has no ts to anchor on; Slack rejects oldest=0, so use the current second
+            const latest = (await slack.history(c.id, { limit: 1 }))[0]?.ts ?? `${Math.floor(Date.now() / 1000)}.000000`;
             db.advanceTs(team, c.id, latest);
             db.setBaseline(team, c.id, maxTs(now, latest));
             initialized.push(c.id);
@@ -264,7 +265,7 @@ export function createSlackRuntime({ db, slack, identity }: { db: SlackState; sl
   /** Everything in the channel up to now counts as read (including thread replies). */
   async function readToLatest(channel: string, withThreads: boolean): Promise<string> {
     const { team_id } = await me();
-    const latest = (await slack.history(channel, { limit: 1 }))[0]?.ts ?? "0.000000";
+    const latest = (await slack.history(channel, { limit: 1 }))[0]?.ts ?? `${Math.floor(Date.now() / 1000)}.000000`;
     const now = db.advanceTs(team_id, channel, latest);
     if (withThreads) db.setBaseline(team_id, channel, maxTs(tsFromMs(Date.now()), latest));
     return now;
